@@ -3,6 +3,7 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { Group, Icon, Row, Sheet, Spinner, useConfirm, useToast } from '@/components/ui';
 import { errorText, ApiError } from '@/lib/api';
+import { isEmojiOnly, QUICK_REACTIONS } from '@/lib/emoji';
 import { langLabel } from '@/lib/languages';
 import { linkify } from '@/lib/linkify';
 import { getFileUrl } from '@/lib/upload';
@@ -12,9 +13,11 @@ import { copyImage, copyText, cx, formatBytes, formatTime, triggerDownload, tryF
 interface Props {
   msg: Message;
   mine: boolean;
+  meId: string;
   canDelete: boolean;
   token: () => string;
   onReveal: (id: string) => Promise<string | null>;
+  onReact: (id: string, emoji: string) => void;
   onDelete: (id: string) => void;
   onQr: (text: string) => void;
   onPreview: (p: { url: string; type: string; name: string }) => void;
@@ -53,7 +56,7 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
   );
 }
 
-function MessageItemImpl({ msg, mine, canDelete, token, onReveal, onDelete, onQr, onPreview }: Props) {
+function MessageItemImpl({ msg, mine, meId, canDelete, token, onReveal, onReact, onDelete, onQr, onPreview }: Props) {
   const toast = useToast();
   const confirm = useConfirm();
   const [revealed, setRevealed] = useState<string | null>(null);
@@ -61,10 +64,28 @@ function MessageItemImpl({ msg, mine, canDelete, token, onReveal, onDelete, onQr
   const [formatted, setFormatted] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [reactOpen, setReactOpen] = useState(false);
   const [fullSrc, setFullSrc] = useState<string | null>(null);
+  const reactWrapRef = useRef<HTMLDivElement>(null);
   const lpTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lpFired = useRef(false);
   const lpStart = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!reactOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (reactWrapRef.current && !reactWrapRef.current.contains(e.target as Node)) setReactOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setReactOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [reactOpen]);
 
   const body = msg.body ?? revealed ?? undefined;
   const burned = msg.burn && msg.burn.left <= 0 && revealed == null;
@@ -186,6 +207,32 @@ function MessageItemImpl({ msg, mine, canDelete, token, onReveal, onDelete, onQr
   const linkClass = mine ? 'underline decoration-white/60 underline-offset-2 break-all' : 'text-ios-blue underline underline-offset-2 break-all';
   const actionBtn = cx('inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium transition active:scale-95', mine ? 'bg-white/20 hover:bg-white/30' : 'bg-fill hover:brightness-110');
   const json = body && msg.kind !== 'file' ? tryFormatJson(body) : null;
+  const bigEmoji = msg.kind === 'text' && body != null && !formatted && !msg.burn && isEmojiOnly(body);
+  const reactionEntries = msg.reactions ? Object.entries(msg.reactions).filter(([, ids]) => ids.length > 0) : [];
+
+  const reactionsRow = reactionEntries.length > 0 && !msg.local && (
+    <div className={cx('mt-1 flex flex-wrap gap-1', mine ? 'justify-end mr-1' : 'justify-start ml-2')}>
+      {reactionEntries.map(([emoji, ids]) => {
+        const active = ids.includes(meId);
+        return (
+          <button
+            key={emoji}
+            type="button"
+            onClick={() => onReact(msg.id, emoji)}
+            className={cx(
+              'inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[12.5px] transition active:scale-90',
+              active
+                ? 'border-ios-blue/50 bg-ios-blue/15 font-semibold text-ios-blue dark:text-white'
+                : 'border-hairline bg-[var(--surface)] text-[var(--fg)] hover:brightness-110',
+            )}
+          >
+            <span>{emoji}</span>
+            <span className="text-[11px] tabular-nums">{ids.length}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
 
   if (isCleanImage && msg.file) {
     const imgSrc = msg.local?.url ?? fullSrc ?? msg.file.thumb!;
@@ -217,9 +264,30 @@ function MessageItemImpl({ msg, mine, canDelete, token, onReveal, onDelete, onQr
             </span>
           )}
         </button>
+        {reactionsRow}
         <span className={cx('mt-1 text-[10.5px] text-muted', mine ? 'mr-2' : 'ml-3')}>{formatTime(msg.at)}</span>
 
         <Sheet open={menuOpen} onClose={() => setMenuOpen(false)} title={msg.file.name}>
+          {!msg.local && (
+            <div className="mb-3 flex items-center justify-center gap-2">
+              {QUICK_REACTIONS.map((em) => (
+                <button
+                  key={em}
+                  type="button"
+                  onClick={() => {
+                    onReact(msg.id, em);
+                    setMenuOpen(false);
+                  }}
+                  className={cx(
+                    'grid size-11 cursor-pointer place-items-center rounded-full text-[22px] transition active:scale-90',
+                    msg.reactions?.[em]?.includes(meId) ? 'bg-ios-blue/20 ring-2 ring-ios-blue' : 'bg-fill hover:brightness-110',
+                  )}
+                >
+                  {em}
+                </button>
+              ))}
+            </div>
+          )}
           <Group>
             <Row
               icon="eye"
@@ -292,7 +360,11 @@ function MessageItemImpl({ msg, mine, canDelete, token, onReveal, onDelete, onQr
           )
         )}
 
-        {msg.kind === 'text' && body != null && !formatted && <p className="whitespace-pre-wrap break-words text-[15.5px] leading-[1.45]">{linkify(body, linkClass)}</p>}
+        {msg.kind === 'text' && body != null && !formatted && (
+          <p className={cx('whitespace-pre-wrap break-words', bigEmoji ? 'text-[38px] leading-[1.2] tracking-wide' : 'text-[15.5px] leading-[1.45]')}>
+            {bigEmoji ? body.trim() : linkify(body, linkClass)}
+          </p>
+        )}
         {(msg.kind === 'code' || formatted) && body != null && <CodeBlock code={formatted ?? body} lang={formatted ? 'json' : msg.lang} />}
 
         {msg.kind === 'file' && msg.file && (
@@ -359,6 +431,33 @@ function MessageItemImpl({ msg, mine, canDelete, token, onReveal, onDelete, onQr
               )}
             </>
           )}
+          {!msg.local && (
+            <div ref={reactWrapRef} className="relative">
+              <button type="button" className={actionBtn} onClick={() => setReactOpen((o) => !o)} aria-label="แสดงความรู้สึก">
+                <Icon name="smile" className="size-3.5" />
+              </button>
+              {reactOpen && (
+                <div className={cx('elevated absolute bottom-full z-20 mb-1.5 flex animate-pop items-center gap-0.5 rounded-full p-1', mine ? 'right-0' : 'left-0')}>
+                  {QUICK_REACTIONS.map((em) => (
+                    <button
+                      key={em}
+                      type="button"
+                      onClick={() => {
+                        onReact(msg.id, em);
+                        setReactOpen(false);
+                      }}
+                      className={cx(
+                        'grid size-8 cursor-pointer place-items-center rounded-full text-[18px] transition hover:bg-fill active:scale-90',
+                        msg.reactions?.[em]?.includes(meId) && 'bg-ios-blue/20',
+                      )}
+                    >
+                      {em}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           {canDelete && (
             <button className={cx(actionBtn, 'ml-auto')} onClick={() => onDelete(msg.id)} aria-label="ลบข้อความ">
               <Icon name="trash" className="size-3.5" />
@@ -366,6 +465,7 @@ function MessageItemImpl({ msg, mine, canDelete, token, onReveal, onDelete, onQr
           )}
         </div>
       </div>
+      {reactionsRow}
       <span className={cx('mt-1 text-[10.5px] text-muted', mine ? 'mr-2' : 'ml-3')}>{formatTime(msg.at)}</span>
     </div>
   );

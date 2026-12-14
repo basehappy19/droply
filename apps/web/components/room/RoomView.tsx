@@ -356,9 +356,11 @@ function ActiveRoom({ r }: { r: RoomApi }) {
             key={m.id}
             msg={m}
             mine={m.from === me.id}
+            meId={me.id}
             canDelete={m.from === me.id || me.isOwner || !!m.local}
             token={r.token}
             onReveal={r.reveal}
+            onReact={r.react}
             onDelete={r.deleteMessage}
             onQr={setQrText}
             onPreview={setPreview}

@@ -56,6 +56,8 @@ export interface Message {
   file?: FileMeta;
   /** Burn-after-reading: total allowed opens and how many remain. */
   burn?: { max: number; left: number };
+  /** Emoji reactions: emoji -> array of member sessionIds. */
+  reactions?: Record<string, string[]>;
 }
 
 export interface Session {
@@ -354,6 +356,28 @@ export async function revealMessage(s: Session, msgId: unknown) {
   if (left === 0) await redis.hdel(K.secret(s.roomId), msgId);
   if (body == null) throw new AppError('burned', 410);
   return { body, left };
+}
+
+export async function toggleReaction(s: Session, msgId: unknown, emoji: unknown) {
+  if (typeof msgId !== 'string') throw new AppError('not_found', 404);
+  const em = clampStr(emoji, 16).trim();
+  if (!em) throw new AppError('invalid_emoji');
+  const raw = await redis.hget(K.msgs(s.roomId), msgId);
+  if (!raw) throw new AppError('not_found', 404);
+  const msg = JSON.parse(raw) as Message;
+  const reactions: Record<string, string[]> = { ...(msg.reactions ?? {}) };
+  const current = reactions[em] ?? [];
+  if (current.includes(s.sessionId)) {
+    const next = current.filter((id) => id !== s.sessionId);
+    if (next.length) reactions[em] = next;
+    else delete reactions[em];
+  } else {
+    if (Object.keys(reactions).length >= 20 && !reactions[em]) throw new AppError('too_many_reactions');
+    reactions[em] = [...current, s.sessionId];
+  }
+  msg.reactions = Object.keys(reactions).length ? reactions : undefined;
+  await redis.hset(K.msgs(s.roomId), msgId, JSON.stringify(msg));
+  return { id: msg.id, reactions: msg.reactions ?? {} };
 }
 
 export async function deleteMessage(s: Session, msgId: unknown) {

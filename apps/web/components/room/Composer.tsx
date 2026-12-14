@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Icon, Segmented } from '@/components/ui';
+import { EMOJI_CATEGORIES, getRecentEmojis, pushRecentEmoji } from '@/lib/emoji';
 import { LANGUAGES } from '@/lib/languages';
 import { cx, formatBytes } from '@/lib/util';
 
@@ -112,14 +113,54 @@ export function Composer({
   const [text, setText] = useState('');
   const [burn, setBurn] = useState(0);
   const [burnOpen, setBurnOpen] = useState(false);
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const [emojiCat, setEmojiCat] = useState(EMOJI_CATEGORIES[0].id);
+  const [recentEmojis, setRecentEmojis] = useState<string[]>([]);
   const [staged, setStaged] = useState<StagedFile[]>([]);
   const [sending, setSending] = useState(false);
   const [touch, setTouch] = useState(false);
   useEffect(() => setTouch(window.matchMedia('(pointer: coarse)').matches), []);
+  useEffect(() => {
+    setRecentEmojis(getRecentEmojis());
+  }, []);
   const ta = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const emojiWrapRef = useRef<HTMLDivElement>(null);
   const stagedRef = useRef<StagedFile[]>([]);
   stagedRef.current = staged;
+
+  useEffect(() => {
+    if (!emojiOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (emojiWrapRef.current && !emojiWrapRef.current.contains(e.target as Node)) setEmojiOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setEmojiOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [emojiOpen]);
+
+  const insertEmoji = useCallback((emoji: string) => {
+    setRecentEmojis(pushRecentEmoji(emoji));
+    const el = ta.current;
+    if (!el) {
+      setText((prev) => prev + emoji);
+      return;
+    }
+    const start = el.selectionStart ?? el.value.length;
+    const end = el.selectionEnd ?? el.value.length;
+    setText((prev) => prev.slice(0, start) + emoji + prev.slice(end));
+    requestAnimationFrame(() => {
+      const pos = start + emoji.length;
+      el.focus();
+      el.setSelectionRange(pos, pos);
+    });
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -182,7 +223,10 @@ export function Composer({
 
     if (text.trim()) {
       ok = await onSend(kind, text, kind === 'code' ? lang || undefined : undefined, currentBurn);
-      if (ok) setText('');
+      if (ok) {
+        setText('');
+        setEmojiOpen(false);
+      }
     }
 
     if (ok) setBurn(0);
@@ -220,7 +264,10 @@ export function Composer({
             {kind === 'code' && <LangSelect value={lang} onChange={setLang} onOpen={() => setBurnOpen(false)} />}
             <div className="relative ml-auto flex items-center">
               <button
-                onClick={() => setBurnOpen((o) => !o)}
+                onClick={() => {
+                  setEmojiOpen(false);
+                  setBurnOpen((o) => !o);
+                }}
                 className={cx('flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1.5 text-[12.5px] font-semibold transition active:scale-95', burn ? 'bg-ios-orange text-white' : 'bg-fill text-muted')}
                 aria-label="เผาหลังอ่าน"
                 title="เผาหลังอ่าน/ดาวน์โหลด"
@@ -287,7 +334,7 @@ export function Composer({
             </div>
           )}
 
-          <div className="flex items-end gap-2">
+          <div className="flex items-end gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => fileInput.current?.click()}
@@ -296,6 +343,84 @@ export function Composer({
             >
               <Icon name="plus" className="size-6" strokeWidth={2.4} />
             </button>
+            <div ref={emojiWrapRef} className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setBurnOpen(false);
+                  setEmojiOpen((o) => !o);
+                }}
+                aria-label="อิโมจิ"
+                title="อิโมจิ"
+                aria-expanded={emojiOpen}
+                className={cx(
+                  'grid size-11 shrink-0 cursor-pointer place-items-center rounded-full transition active:scale-90',
+                  emojiOpen ? 'bg-ios-blue text-white' : 'bg-fill text-muted hover:text-[var(--fg)]',
+                )}
+              >
+                <Icon name="smile" className="size-5" strokeWidth={2} />
+              </button>
+              {emojiOpen && (
+                <div className="sheet-surface absolute bottom-full left-0 z-30 mb-2 w-[min(calc(100vw-2.5rem),320px)] animate-pop rounded-[22px] p-2.5">
+                  <div className="mb-2 flex items-center gap-1 overflow-x-auto pb-1">
+                    {EMOJI_CATEGORIES.map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setEmojiCat(cat.id)}
+                        title={cat.label}
+                        className={cx(
+                          'flex shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium transition',
+                          emojiCat === cat.id ? 'bg-ios-blue/20 text-ios-blue dark:bg-white/15 dark:text-white' : 'text-muted hover:bg-fill',
+                        )}
+                      >
+                        <span className="text-[15px] leading-none">{cat.icon}</span>
+                        <span className="hidden sm:inline">{cat.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="max-h-56 overflow-y-auto pr-0.5">
+                    {recentEmojis.length > 0 && (
+                      <div className="mb-2">
+                        <p className="mb-1 px-1 text-[11px] font-medium text-muted">ใช้ล่าสุด</p>
+                        <div className="grid grid-cols-8 gap-0.5">
+                          {recentEmojis.map((em) => (
+                            <button
+                              key={`recent-${em}`}
+                              type="button"
+                              onClick={() => insertEmoji(em)}
+                              className="grid size-9 cursor-pointer place-items-center rounded-[10px] text-[20px] transition hover:bg-fill active:scale-90"
+                            >
+                              {em}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {(() => {
+                      const activeCat = EMOJI_CATEGORIES.find((c) => c.id === emojiCat) ?? EMOJI_CATEGORIES[0];
+                      return (
+                        <div>
+                          <p className="mb-1 px-1 text-[11px] font-medium text-muted">{activeCat.label}</p>
+                          <div className="grid grid-cols-8 gap-0.5">
+                            {activeCat.emojis.map((em) => (
+                              <button
+                                key={em}
+                                type="button"
+                                onClick={() => insertEmoji(em)}
+                                className="grid size-9 cursor-pointer place-items-center rounded-[10px] text-[20px] transition hover:bg-fill active:scale-90"
+                              >
+                                {em}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                </div>
+              )}
+            </div>
             <input
               ref={fileInput}
               type="file"

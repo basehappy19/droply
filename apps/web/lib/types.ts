@@ -42,6 +42,7 @@ export interface Message {
   lang?: string;
   file?: FileMeta;
   burn?: { max: number; left: number };
+  reactions?: Record<string, string[]>;
   /** Client-only: a file received directly over WebRTC (never touched the server). */
   local?: { url: string; direction: 'in' | 'out'; peerName: string };
 }

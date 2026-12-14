@@ -108,7 +108,7 @@ export function useRoom(code: string) {
         setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
       });
       s.on('msg:delete', ({ id }: { id: string }) => setMessages((prev) => prev.filter((m) => m.id !== id)));
-      s.on('msg:update', (u: { id: string; burn?: { left: number }; fileStatus?: 'burned' }) =>
+      s.on('msg:update', (u: { id: string; burn?: { left: number }; fileStatus?: 'burned'; reactions?: Record<string, string[]> }) =>
         setMessages((prev) =>
           prev.map((m) =>
             m.id !== u.id
@@ -117,6 +117,7 @@ export function useRoom(code: string) {
                   ...m,
                   burn: m.burn && u.burn ? { ...m.burn, left: u.burn.left } : m.burn,
                   file: m.file && u.fileStatus ? { ...m.file, status: u.fileStatus } : m.file,
+                  reactions: u.reactions !== undefined ? (Object.keys(u.reactions).length ? u.reactions : undefined) : m.reactions,
                 },
           ),
         ),
@@ -245,6 +246,8 @@ export function useRoom(code: string) {
     fail(await emit('msg:delete', { id }));
   }, [emit, fail]);
 
+  const react = useCallback(async (id: string, emoji: string) => fail(await emit('msg:react', { id, emoji })), [emit, fail]);
+
   const rename = useCallback(async (name: string) => fail(await emit('member:rename', { name })), [emit, fail]);
   const updateSettings = useCallback(async (patch: Partial<Pick<RoomInfo, 'locked' | 'allowAllNuke' | 'ownerOnlySend'>>) => fail(await emit('room:update', patch)), [emit, fail]);
   const nuke = useCallback(async () => fail(await emit('room:nuke')), [emit, fail]);
@@ -351,6 +354,7 @@ export function useRoom(code: string) {
     },
     sendText,
     reveal,
+    react,
     deleteMessage,
     rename,
     updateSettings,

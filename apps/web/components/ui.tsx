@@ -109,6 +109,13 @@ const PATHS: Record<string, ReactNode> = {
       <path d="M13.73 21a2 2 0 0 1-3.46 0" />
     </>
   ),
+  smile: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M8.5 14.5c1 1.3 2.2 2 3.5 2s2.5-.7 3.5-2" />
+      <path d="M9 9.5h.01M15 9.5h.01" strokeWidth="2.6" />
+    </>
+  ),
 };
 
 export function Icon({ name, className, strokeWidth = 1.9 }: { name: keyof typeof PATHS | string; className?: string; strokeWidth?: number }) {

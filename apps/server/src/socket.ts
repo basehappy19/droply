@@ -17,6 +17,7 @@ import {
   onlineMembers,
   renameMember,
   revealMessage,
+  toggleReaction,
   updateSettings,
   type Session,
 } from './rooms.js';
@@ -106,6 +107,12 @@ export function createIo(server: HttpServer) {
       const { body, left } = await revealMessage(s, p.id);
       io.to(roomId).emit('msg:update', { id: p.id, burn: { left } });
       return { body, left };
+    });
+
+    on('msg:react', async (s, p) => {
+      const { id, reactions } = await toggleReaction(s, p.id, p.emoji);
+      io.to(roomId).emit('msg:update', { id, reactions });
+      return { reactions };
     });
 
     on('msg:delete', async (s, p) => {
