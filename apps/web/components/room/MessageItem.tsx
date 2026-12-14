@@ -41,7 +41,7 @@ function fmtAudioTime(sec: number): string {
 
 function YouTubeEmbed({ yt }: { yt: YouTubeMatch }) {
   const [playing, setPlaying] = useState(false);
-  const src = `https://www.youtube-nocookie.com/embed/${yt.id}?autoplay=1&rel=0${yt.start ? `&start=${yt.start}` : ''}`;
+  const src = `https://www.youtube-nocookie.com/embed/${yt.id}?autoplay=1&rel=0&playsinline=1${yt.start ? `&start=${yt.start}` : ''}`;
 
   return (
     <div className="mt-2 aspect-video w-[min(76vw,340px)] overflow-hidden rounded-[14px] border border-white/15 bg-black shadow-md">
@@ -49,6 +49,7 @@ function YouTubeEmbed({ yt }: { yt: YouTubeMatch }) {
         <iframe
           src={src}
           title="YouTube player"
+          referrerPolicy="strict-origin-when-cross-origin"
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
           allowFullScreen
           className="size-full border-0"
