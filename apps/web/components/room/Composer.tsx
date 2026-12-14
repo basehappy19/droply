@@ -1,12 +1,33 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Icon, Segmented } from '@/components/ui';
+import { Icon, Segmented, useToast } from '@/components/ui';
 import { EMOJI_CATEGORIES, getRecentEmojis, pushRecentEmoji } from '@/lib/emoji';
 import { LANGUAGES } from '@/lib/languages';
 import { cx, formatBytes } from '@/lib/util';
 
 const BURN_OPTIONS = [0, 1, 2, 3, 5, 10];
+const MAX_VOICE_SEC = 60;
+
+function pickVoiceFormat(): { mime: string; baseMime: string; ext: string } {
+  if (typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function') {
+    const candidates = [
+      { mime: 'audio/webm;codecs=opus', baseMime: 'audio/webm', ext: 'webm' },
+      { mime: 'audio/webm', baseMime: 'audio/webm', ext: 'webm' },
+      { mime: 'audio/mp4', baseMime: 'audio/mp4', ext: 'm4a' },
+      { mime: 'audio/ogg;codecs=opus', baseMime: 'audio/ogg', ext: 'ogg' },
+    ];
+    for (const c of candidates) {
+      if (MediaRecorder.isTypeSupported(c.mime)) return c;
+    }
+  }
+  return { mime: '', baseMime: 'audio/webm', ext: 'webm' };
+}
+
+function fmtSec(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
 
 function LangSelect({ value, onChange, onOpen }: { value: string; onChange: (v: string) => void; onOpen?: () => void }) {
   const [open, setOpen] = useState(false);
@@ -108,6 +129,7 @@ export function Composer({
   maxBytes: number;
   insertRef: React.RefObject<ComposerHandle | null>;
 }) {
+  const toast = useToast();
   const [kind, setKind] = useState<'text' | 'code'>('text');
   const [lang, setLang] = useState('');
   const [text, setText] = useState('');
@@ -118,6 +140,9 @@ export function Composer({
   const [recentEmojis, setRecentEmojis] = useState<string[]>([]);
   const [staged, setStaged] = useState<StagedFile[]>([]);
   const [sending, setSending] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [recSec, setRecSec] = useState(0);
+  const [recLevel, setRecLevel] = useState(0);
   const [touch, setTouch] = useState(false);
   useEffect(() => setTouch(window.matchMedia('(pointer: coarse)').matches), []);
   useEffect(() => {
@@ -128,6 +153,129 @@ export function Composer({
   const emojiWrapRef = useRef<HTMLDivElement>(null);
   const stagedRef = useRef<StagedFile[]>([]);
   stagedRef.current = staged;
+  const burnRef = useRef(burn);
+  burnRef.current = burn;
+
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const recActionRef = useRef<'send' | 'cancel'>('cancel');
+  const recTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recStartRef = useRef(0);
+  const meterRef = useRef<{ ctx: AudioContext; raf: number } | null>(null);
+
+  const cleanupRecorder = useCallback(() => {
+    if (recTimerRef.current) {
+      clearInterval(recTimerRef.current);
+      recTimerRef.current = null;
+    }
+    if (meterRef.current) {
+      cancelAnimationFrame(meterRef.current.raf);
+      void meterRef.current.ctx.close().catch(() => {});
+      meterRef.current = null;
+    }
+    if (streamRef.current) {
+      for (const t of streamRef.current.getTracks()) t.stop();
+      streamRef.current = null;
+    }
+    recorderRef.current = null;
+    chunksRef.current = [];
+    setRecording(false);
+    setRecSec(0);
+    setRecLevel(0);
+  }, []);
+
+  useEffect(() => cleanupRecorder, [cleanupRecorder]);
+
+  const stopRecording = useCallback((action: 'send' | 'cancel') => {
+    recActionRef.current = action;
+    const rec = recorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      rec.stop();
+    } else {
+      cleanupRecorder();
+    }
+  }, [cleanupRecorder]);
+
+  const startRecording = useCallback(async () => {
+    if (recording) return;
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      toast('เบราว์เซอร์นี้ไม่รองรับการอัดเสียง (ต้องใช้ HTTPS)', 'error');
+      return;
+    }
+    setEmojiOpen(false);
+    setBurnOpen(false);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      const fmt = pickVoiceFormat();
+      const rec = fmt.mime ? new MediaRecorder(stream, { mimeType: fmt.mime }) : new MediaRecorder(stream);
+      recorderRef.current = rec;
+      chunksRef.current = [];
+      recActionRef.current = 'send';
+      recStartRef.current = Date.now();
+
+      rec.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) chunksRef.current.push(e.data);
+      };
+      rec.onstop = () => {
+        const shouldSend = recActionRef.current === 'send';
+        const elapsedMs = Date.now() - recStartRef.current;
+        const rawType = (rec.mimeType || fmt.baseMime || 'audio/webm').split(';')[0].trim().toLowerCase();
+        const ext = rawType.includes('mp4') ? 'm4a' : rawType.includes('ogg') ? 'ogg' : fmt.ext;
+        const blob = new Blob(chunksRef.current, { type: rawType });
+        cleanupRecorder();
+        if (!shouldSend) return;
+        if (elapsedMs < 400 || blob.size < 256) {
+          toast('คลิปเสียงสั้นเกินไป ลองอัดใหม่อีกครั้ง', 'info');
+          return;
+        }
+        const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+        const file = new File([blob], `voice-${stamp}.${ext}`, { type: rawType });
+        onFiles([file], burnRef.current);
+        setBurn(0);
+      };
+
+      // Live audio level meter (best-effort)
+      try {
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          const src = ctx.createMediaStreamSource(stream);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 256;
+          src.connect(analyser);
+          const buf = new Uint8Array(analyser.frequencyBinCount);
+          const tick = () => {
+            analyser.getByteTimeDomainData(buf);
+            let sum = 0;
+            for (let i = 0; i < buf.length; i++) {
+              const v = (buf[i] - 128) / 128;
+              sum += v * v;
+            }
+            const rms = Math.sqrt(sum / buf.length);
+            setRecLevel(Math.min(1, rms * 4.5));
+            if (meterRef.current) meterRef.current.raf = requestAnimationFrame(tick);
+          };
+          meterRef.current = { ctx, raf: requestAnimationFrame(tick) };
+        }
+      } catch {
+        // ignore visualizer failure
+      }
+
+      rec.start(200);
+      setRecording(true);
+      setRecSec(0);
+      recTimerRef.current = setInterval(() => {
+        const sec = (Date.now() - recStartRef.current) / 1000;
+        setRecSec(sec);
+        if (sec >= MAX_VOICE_SEC) stopRecording('send');
+      }, 200);
+    } catch {
+      cleanupRecorder();
+      toast('ไม่สามารถเข้าถึงไมโครโฟนได้ กรุณาอนุญาตสิทธิ์ไมโครโฟน', 'error');
+    }
+  }, [cleanupRecorder, onFiles, recording, stopRecording, toast]);
 
   useEffect(() => {
     if (!emojiOpen) return;
@@ -334,7 +482,45 @@ export function Composer({
             </div>
           )}
 
-          <div className="flex items-end gap-1.5 sm:gap-2">
+          {recording ? (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => stopRecording('cancel')}
+                aria-label="ยกเลิกการอัดเสียง"
+                title="ยกเลิก"
+                className="grid size-11 shrink-0 cursor-pointer place-items-center rounded-full bg-ios-red/15 text-ios-red transition hover:bg-ios-red/25 active:scale-90"
+              >
+                <Icon name="trash" className="size-5" />
+              </button>
+              <div className="flex h-11 min-w-0 flex-1 items-center gap-2.5 rounded-[22px] border border-ios-red/30 bg-ios-red/10 px-3.5">
+                <span className="size-2.5 shrink-0 animate-pulse rounded-full bg-ios-red" />
+                <span className="font-mono text-[14px] font-semibold tabular-nums text-ios-red">
+                  {fmtSec(recSec)}
+                </span>
+                <div className="flex flex-1 items-center justify-center gap-[3px] overflow-hidden" aria-hidden>
+                  {[0.35, 0.65, 0.9, 0.55, 1, 0.75, 0.45, 0.85, 0.6, 0.95, 0.5, 0.7].map((w, i) => (
+                    <span
+                      key={i}
+                      className="w-[3px] rounded-full bg-ios-red/80 transition-[height] duration-100"
+                      style={{ height: `${Math.round(5 + Math.max(0.12, recLevel * w) * 19)}px` }}
+                    />
+                  ))}
+                </div>
+                <span className="shrink-0 font-mono text-[11.5px] text-muted tabular-nums">/ {fmtSec(MAX_VOICE_SEC)}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => stopRecording('send')}
+                aria-label="ส่งคลิปเสียง"
+                title="ส่งคลิปเสียง"
+                className="grid size-11 shrink-0 cursor-pointer place-items-center rounded-full bg-gradient-to-b from-[#0077ed] to-[#005ec4] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.32)] transition active:scale-90"
+              >
+                <Icon name="send" className="size-5" strokeWidth={2.6} />
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-end gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => fileInput.current?.click()}
@@ -455,16 +641,29 @@ export function Composer({
                 kind === 'code' && 'font-mono text-[14px] leading-[22px]',
               )}
             />
-            <button
-              type="button"
-              onClick={send}
-              disabled={!hasContent || sending || tooLong}
-              aria-label="ส่ง"
-              className="grid size-11 shrink-0 cursor-pointer place-items-center rounded-full bg-gradient-to-b from-[#0077ed] to-[#005ec4] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.32)] transition active:scale-90 disabled:opacity-35"
-            >
-              <Icon name="send" className="size-5" strokeWidth={2.6} />
-            </button>
+            {!hasContent && kind === 'text' ? (
+              <button
+                type="button"
+                onClick={() => void startRecording()}
+                aria-label="อัดคลิปเสียงสั้น"
+                title="อัดคลิปเสียงสั้น (สูงสุด 1 นาที)"
+                className="grid size-11 shrink-0 cursor-pointer place-items-center rounded-full bg-fill text-ios-blue transition hover:brightness-110 active:scale-90"
+              >
+                <Icon name="mic" className="size-5" strokeWidth={2.2} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={send}
+                disabled={!hasContent || sending || tooLong}
+                aria-label="ส่ง"
+                className="grid size-11 shrink-0 cursor-pointer place-items-center rounded-full bg-gradient-to-b from-[#0077ed] to-[#005ec4] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.32)] transition active:scale-90 disabled:opacity-35"
+              >
+                <Icon name="send" className="size-5" strokeWidth={2.6} />
+              </button>
+            )}
           </div>
+          )}
           {tooLong && <p className="px-3 pt-1.5 text-[12px] text-ios-red">ข้อความยาวเกิน 64 KB — ส่งเป็นไฟล์แทน</p>}
         </>
       )}

@@ -9,6 +9,7 @@ import { linkify } from '@/lib/linkify';
 import { getFileUrl } from '@/lib/upload';
 import type { Message } from '@/lib/types';
 import { copyImage, copyText, cx, formatBytes, formatTime, triggerDownload, tryFormatJson } from '@/lib/util';
+import { extractYouTube, type YouTubeMatch } from '@/lib/youtube';
 
 interface Props {
   msg: Message;
@@ -31,6 +32,182 @@ function fileIcon(type: string) {
 }
 
 const isPreviewable = (t: string) => /^(image\/(png|jpeg|gif|webp|avif|bmp)|video\/|audio\/|application\/pdf$)/.test(t);
+
+function fmtAudioTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '0:00';
+  const s = Math.floor(sec);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function YouTubeEmbed({ yt }: { yt: YouTubeMatch }) {
+  const [playing, setPlaying] = useState(false);
+  const src = `https://www.youtube-nocookie.com/embed/${yt.id}?autoplay=1&rel=0${yt.start ? `&start=${yt.start}` : ''}`;
+
+  return (
+    <div className="mt-2 aspect-video w-[min(76vw,340px)] overflow-hidden rounded-[14px] border border-white/15 bg-black shadow-md">
+      {playing ? (
+        <iframe
+          src={src}
+          title="YouTube player"
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+          allowFullScreen
+          className="size-full border-0"
+        />
+      ) : (
+        <button
+          type="button"
+          onClick={() => setPlaying(true)}
+          aria-label="เล่นวิดีโอ YouTube"
+          className="group relative block size-full cursor-pointer overflow-hidden text-left"
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={`https://i.ytimg.com/vi/${yt.id}/hqdefault.jpg`}
+            alt="YouTube thumbnail"
+            loading="lazy"
+            className="size-full object-cover transition duration-300 group-hover:scale-105"
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-black/15 to-black/25" />
+          <span className="absolute left-2.5 top-2.5 inline-flex items-center gap-1 rounded-full bg-black/60 px-2 py-0.5 text-[11px] font-semibold text-white backdrop-blur-md">
+            <span className="size-1.5 rounded-full bg-[#ff0033]" />
+            {yt.isMusic ? 'YouTube Music' : yt.isShorts ? 'YouTube Shorts' : 'YouTube'}
+          </span>
+          <span className="absolute inset-0 grid place-items-center">
+            <span className="grid size-13 place-items-center rounded-full bg-[#ff0033] text-white shadow-[0_8px_24px_rgba(255,0,51,0.55)] transition duration-200 group-hover:scale-110 group-active:scale-95">
+              <Icon name="play" className="ml-0.5 size-6 fill-current" strokeWidth={1.8} />
+            </span>
+          </span>
+        </button>
+      )}
+    </div>
+  );
+}
+
+function InlineAudioPlayer({ msg, mine, token }: { msg: Message; mine: boolean; token: () => string }) {
+  const toast = useToast();
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const [src, setSrc] = useState<string | null>(msg.local?.url ?? null);
+  const [loading, setLoading] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [current, setCurrent] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const isVoiceClip = Boolean(msg.file?.name.startsWith('voice-'));
+
+  async function togglePlay() {
+    const el = audioRef.current;
+    if (!el) return;
+    if (playing) {
+      el.pause();
+      return;
+    }
+    if (!src && msg.file) {
+      setLoading(true);
+      try {
+        const url = await getFileUrl(token(), msg.file.id, true);
+        setSrc(url);
+        el.src = url;
+        await el.play();
+      } catch (e) {
+        toast(errorText(e instanceof ApiError ? e.code : 'network'), 'error');
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+    try {
+      await el.play();
+    } catch {
+      toast('ไม่สามารถเล่นไฟล์เสียงนี้ได้', 'error');
+    }
+  }
+
+  function seek(e: React.ChangeEvent<HTMLInputElement>) {
+    const el = audioRef.current;
+    if (!el) return;
+    const t = Number(e.target.value);
+    el.currentTime = t;
+    setCurrent(t);
+  }
+
+  const hasDuration = Number.isFinite(duration) && duration > 0;
+  const pct = hasDuration ? Math.min(100, (current / duration) * 100) : 0;
+
+  return (
+    <div className="min-w-[230px] max-w-[300px]">
+      <audio
+        ref={audioRef}
+        src={src ?? undefined}
+        preload="metadata"
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onEnded={() => {
+          setPlaying(false);
+          setCurrent(0);
+        }}
+        onTimeUpdate={(e) => setCurrent(e.currentTarget.currentTime)}
+        onLoadedMetadata={(e) => {
+          if (Number.isFinite(e.currentTarget.duration)) setDuration(e.currentTarget.duration);
+        }}
+        onDurationChange={(e) => {
+          if (Number.isFinite(e.currentTarget.duration)) setDuration(e.currentTarget.duration);
+        }}
+      />
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          onClick={() => void togglePlay()}
+          disabled={loading}
+          aria-label={playing ? 'หยุดชั่วคราว' : 'เล่นคลิปเสียง'}
+          className={cx(
+            'grid size-11 shrink-0 cursor-pointer place-items-center rounded-full transition active:scale-90',
+            mine ? 'bg-white text-ios-blue shadow-sm' : 'bg-ios-blue text-white shadow-sm',
+          )}
+        >
+          {loading ? (
+            <Spinner className="size-4" />
+          ) : (
+            <Icon name={playing ? 'pause' : 'play'} className={cx('size-5', !playing && 'ml-0.5 fill-current')} strokeWidth={2.2} />
+          )}
+        </button>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            {isVoiceClip && <Icon name="mic" className={cx('size-3.5 shrink-0', mine ? 'text-white/80' : 'text-ios-blue')} />}
+            <p className="truncate text-[13.5px] font-semibold">
+              {isVoiceClip ? 'คลิปเสียง' : msg.file?.name}
+            </p>
+          </div>
+          <div className="relative mt-1.5 flex items-center">
+            <div className={cx('h-1.5 w-full overflow-hidden rounded-full', mine ? 'bg-white/25' : 'bg-fill')}>
+              <div
+                className={cx('h-full rounded-full transition-[width] duration-100', mine ? 'bg-white' : 'bg-ios-blue')}
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+            {hasDuration && (
+              <input
+                type="range"
+                min={0}
+                max={duration}
+                step={0.1}
+                value={current}
+                onChange={seek}
+                aria-label="เลื่อนตำแหน่งเสียง"
+                className="absolute inset-0 size-full cursor-pointer opacity-0"
+              />
+            )}
+          </div>
+          <div className={cx('mt-1 flex items-center justify-between font-mono text-[11px] tabular-nums', mine ? 'text-white/75' : 'text-muted')}>
+            <span>
+              {fmtAudioTime(current)}
+              {hasDuration ? ` / ${fmtAudioTime(duration)}` : ''}
+            </span>
+            <span>{msg.file ? formatBytes(msg.file.size) : ''}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function CodeBlock({ code, lang }: { code: string; lang?: string }) {
   // highlight.js is loaded on demand, the first time a code block appears.
@@ -208,6 +385,8 @@ function MessageItemImpl({ msg, mine, meId, canDelete, token, onReveal, onReact,
   const actionBtn = cx('inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium transition active:scale-95', mine ? 'bg-white/20 hover:bg-white/30' : 'bg-fill hover:brightness-110');
   const json = body && msg.kind !== 'file' ? tryFormatJson(body) : null;
   const bigEmoji = msg.kind === 'text' && body != null && !formatted && !msg.burn && isEmojiOnly(body);
+  const yt = msg.kind === 'text' && body != null && !formatted ? extractYouTube(body) : null;
+  const isInlineAudio = msg.kind === 'file' && !!msg.file && msg.file.type.startsWith('audio/') && !msg.burn && !fileBurned;
   const reactionEntries = msg.reactions ? Object.entries(msg.reactions).filter(([, ids]) => ids.length > 0) : [];
 
   const reactionsRow = reactionEntries.length > 0 && !msg.local && (
@@ -361,38 +540,45 @@ function MessageItemImpl({ msg, mine, meId, canDelete, token, onReveal, onReact,
         )}
 
         {msg.kind === 'text' && body != null && !formatted && (
-          <p className={cx('whitespace-pre-wrap break-words', bigEmoji ? 'text-[38px] leading-[1.2] tracking-wide' : 'text-[15.5px] leading-[1.45]')}>
-            {bigEmoji ? body.trim() : linkify(body, linkClass)}
-          </p>
+          <>
+            <p className={cx('whitespace-pre-wrap break-words', bigEmoji ? 'text-[38px] leading-[1.2] tracking-wide' : 'text-[15.5px] leading-[1.45]')}>
+              {bigEmoji ? body.trim() : linkify(body, linkClass)}
+            </p>
+            {yt && <YouTubeEmbed yt={yt} />}
+          </>
         )}
         {(msg.kind === 'code' || formatted) && body != null && <CodeBlock code={formatted ?? body} lang={formatted ? 'json' : msg.lang} />}
 
         {msg.kind === 'file' && msg.file && (
-          <div className="min-w-[220px]">
-            {msg.file.thumb && !fileBurned && (
-              <button onClick={preview} className="mb-2 block overflow-hidden rounded-[14px]" aria-label={`ดูตัวอย่าง ${msg.file.name}`}>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={msg.file.thumb} alt="" className="max-h-64 w-full object-cover" />
-              </button>
-            )}
-            {msg.local && msg.file.type.startsWith('image/') && (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={msg.local.url} alt="" className="mb-2 max-h-64 w-full rounded-[14px] object-cover" />
-            )}
-            <div className="flex items-center gap-3">
-              <span className={cx('grid size-11 shrink-0 place-items-center rounded-[12px]', mine ? 'bg-white/20' : 'bg-fill')}>
-                <Icon name={fileIcon(msg.file.type)} />
-              </span>
-              <div className="min-w-0 flex-1">
-                <p className={cx('truncate text-[14.5px] font-medium', fileBurned && 'line-through opacity-60')}>{msg.file.name}</p>
-                <p className={cx('text-[12px]', mine ? 'text-white/75' : 'text-muted')}>
-                  {formatBytes(msg.file.size)}
-                  {msg.local && ` · ส่งตรง (P2P) ${msg.local.direction === 'in' ? 'จาก' : 'ถึง'} ${msg.local.peerName}`}
-                  {fileBurned && ' · ถูกทำลายแล้ว'}
-                </p>
+          isInlineAudio ? (
+            <InlineAudioPlayer msg={msg} mine={mine} token={token} />
+          ) : (
+            <div className="min-w-[220px]">
+              {msg.file.thumb && !fileBurned && (
+                <button onClick={preview} className="mb-2 block overflow-hidden rounded-[14px]" aria-label={`ดูตัวอย่าง ${msg.file.name}`}>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={msg.file.thumb} alt="" className="max-h-64 w-full object-cover" />
+                </button>
+              )}
+              {msg.local && msg.file.type.startsWith('image/') && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={msg.local.url} alt="" className="mb-2 max-h-64 w-full rounded-[14px] object-cover" />
+              )}
+              <div className="flex items-center gap-3">
+                <span className={cx('grid size-11 shrink-0 place-items-center rounded-[12px]', mine ? 'bg-white/20' : 'bg-fill')}>
+                  <Icon name={fileIcon(msg.file.type)} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className={cx('truncate text-[14.5px] font-medium', fileBurned && 'line-through opacity-60')}>{msg.file.name}</p>
+                  <p className={cx('text-[12px]', mine ? 'text-white/75' : 'text-muted')}>
+                    {formatBytes(msg.file.size)}
+                    {msg.local && ` · ส่งตรง (P2P) ${msg.local.direction === 'in' ? 'จาก' : 'ถึง'} ${msg.local.peerName}`}
+                    {fileBurned && ' · ถูกทำลายแล้ว'}
+                  </p>
+                </div>
               </div>
             </div>
-          </div>
+          )
         )}
 
         {/* actions */}
@@ -419,7 +605,7 @@ function MessageItemImpl({ msg, mine, meId, canDelete, token, onReveal, onReact,
               <button className={actionBtn} onClick={download} disabled={busy}>
                 {busy ? <Spinner className="size-3.5" /> : <Icon name="download" className="size-3.5" />} ดาวน์โหลด
               </button>
-              {!msg.burn && isPreviewable(msg.file.type) && (
+              {!msg.burn && !isInlineAudio && isPreviewable(msg.file.type) && (
                 <button className={actionBtn} onClick={preview} disabled={busy}>
                   <Icon name={msg.file.type.startsWith('video/') || msg.file.type.startsWith('audio/') ? 'play' : 'eye'} className="size-3.5" /> ดู
                 </button>
