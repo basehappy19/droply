@@ -54,3 +54,10 @@ export function extractYouTube(text: string): YouTubeMatch | null {
   }
   return null;
 }
+
+/** True when the entire message is just a single YouTube URL (no extra text). */
+export function isYouTubeOnly(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || /\s/.test(trimmed)) return false;
+  return extractYouTube(trimmed) !== null;
+}

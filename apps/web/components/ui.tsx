@@ -129,6 +129,18 @@ const PATHS: Record<string, ReactNode> = {
     </>
   ),
   stop: <rect x="6" y="6" width="12" height="12" rx="2.5" />,
+  volume: (
+    <>
+      <path d="M11 5 6 9H3v6h3l5 4V5z" />
+      <path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" />
+    </>
+  ),
+  volumeMute: (
+    <>
+      <path d="M11 5 6 9H3v6h3l5 4V5z" />
+      <path d="m16 9 5 6m0-6-5 6" />
+    </>
+  ),
 };
 
 export function Icon({ name, className, strokeWidth = 1.9 }: { name: keyof typeof PATHS | string; className?: string; strokeWidth?: number }) {
