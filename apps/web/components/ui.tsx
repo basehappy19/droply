@@ -103,6 +103,12 @@ const PATHS: Record<string, ReactNode> = {
       <path d="m4 17 5-4.5 4 3.5 3-2.5 4 3.5" />
     </>
   ),
+  bell: (
+    <>
+      <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+      <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+    </>
+  ),
 };
 
 export function Icon({ name, className, strokeWidth = 1.9 }: { name: keyof typeof PATHS | string; className?: string; strokeWidth?: number }) {
@@ -500,12 +506,27 @@ export function DeviceIcon({ os, className }: { os: string; className?: string }
   return <Icon name={kind} className={className} />;
 }
 
-const AVATAR_COLORS = ['bg-ios-blue', 'bg-ios-pink', 'bg-ios-green', 'bg-ios-purple', 'bg-ios-orange', 'bg-ios-indigo'];
-export function Avatar({ id, os, size = 'md', ring }: { id: string; os: string; size?: 'sm' | 'md'; ring?: boolean }) {
-  let h = 0;
-  for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+const AVATAR_COLOR_MAP: Record<string, string> = {
+  red: 'bg-ios-red text-white',
+  blue: 'bg-ios-blue text-white',
+  yellow: 'bg-[#d99b00] text-white dark:bg-ios-yellow dark:text-black/85',
+  green: 'bg-ios-green text-white',
+  orange: 'bg-ios-orange text-white',
+  purple: 'bg-ios-purple text-white',
+  pink: 'bg-ios-pink text-white',
+  teal: 'bg-ios-teal text-white dark:text-black/85',
+};
+const AVATAR_COLORS = Object.values(AVATAR_COLOR_MAP);
+
+export function Avatar({ id, os, color, size = 'md', ring }: { id: string; os: string; color?: string; size?: 'sm' | 'md'; ring?: boolean }) {
+  let cls = color ? AVATAR_COLOR_MAP[color] : undefined;
+  if (!cls) {
+    let h = 0;
+    for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    cls = AVATAR_COLORS[h % AVATAR_COLORS.length];
+  }
   return (
-    <span className={cx('grid shrink-0 place-items-center rounded-full text-white', AVATAR_COLORS[h % AVATAR_COLORS.length], size === 'sm' ? 'size-7' : 'size-10', ring && 'ring-2 ring-[var(--bg)]')}>
+    <span className={cx('grid shrink-0 place-items-center rounded-full', cls, size === 'sm' ? 'size-7' : 'size-10', ring && 'ring-2 ring-[var(--bg)]')}>
       <DeviceIcon os={os} className={size === 'sm' ? 'size-4' : 'size-5'} />
     </span>
   );

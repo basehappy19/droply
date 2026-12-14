@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import { config } from './config.js';
 import { ENDED_CHANNEL, K, redis, roomKeys } from './redis.js';
 import { storage } from './storage.js';
@@ -22,6 +23,9 @@ export interface RoomInfo {
   bytesUsed: number;
 }
 
+export const MEMBER_COLORS = ['red', 'blue', 'yellow', 'green', 'orange', 'purple', 'pink', 'teal'] as const;
+export type MemberColor = (typeof MEMBER_COLORS)[number];
+
 export interface Member {
   id: string;
   name: string;
@@ -29,6 +33,7 @@ export interface Member {
   browser: string;
   isOwner: boolean;
   joinedAt: number;
+  color: MemberColor;
 }
 
 export interface FileMeta {
@@ -98,6 +103,16 @@ function sanitizeDevice(d: unknown): { os: string; browser: string } {
   return { os: clampStr(o.os, 24) || 'อุปกรณ์', browser: clampStr(o.browser, 24) || 'เบราว์เซอร์' };
 }
 
+function pickMemberColor(existing: Member[]): MemberColor {
+  const counts = new Map<MemberColor, number>(MEMBER_COLORS.map((c) => [c, 0]));
+  for (const m of existing) {
+    if (m.color && counts.has(m.color)) counts.set(m.color, counts.get(m.color)! + 1);
+  }
+  const min = Math.min(...counts.values());
+  const candidates = MEMBER_COLORS.filter((c) => counts.get(c) === min);
+  return candidates[randomInt(candidates.length)];
+}
+
 async function addMember(room: RoomInfo, device: unknown, isOwner: boolean) {
   const count = await redis.hlen(K.members(room.id));
   if (count >= config.limits.maxMembers) throw new AppError('room_full', 409);
@@ -106,7 +121,15 @@ async function addMember(room: RoomInfo, device: unknown, isOwner: boolean) {
   const existing = (await redis.hvals(K.members(room.id))).map((j) => JSON.parse(j) as Member);
   const base = `${browser} บน ${os}`;
   const same = existing.filter((m) => m.name === base || m.name.startsWith(`${base} #`)).length;
-  const member: Member = { id: randomId(9), name: same ? `${base} #${same + 1}` : base, os, browser, isOwner, joinedAt: Date.now() };
+  const member: Member = {
+    id: randomId(9),
+    name: same ? `${base} #${same + 1}` : base,
+    os,
+    browser,
+    isOwner,
+    joinedAt: Date.now(),
+    color: pickMemberColor(existing),
+  };
 
   // Session tokens embed the room id so a single token is enough to authenticate.
   const sessionToken = `${room.id}.${randomId(24)}`;

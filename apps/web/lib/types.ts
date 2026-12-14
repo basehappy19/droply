@@ -20,6 +20,7 @@ export interface Member {
   browser: string;
   isOwner: boolean;
   joinedAt: number;
+  color?: string;
 }
 
 export interface FileMeta {

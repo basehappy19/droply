@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Avatar, Button, Group, Icon, IconButton, Row, Sheet, Spinner, Toggle, useConfirm, useToast } from '@/components/ui';
 import { getFileUrl } from '@/lib/upload';
+import { isSoundEnabled, playNotificationSound, setSoundEnabled } from '@/lib/sound';
 import type { Member } from '@/lib/types';
 import { copyImage, copyText, cx, formatBytes, formatRemaining, roomLink, triggerDownload, ttlLabel } from '@/lib/util';
 import { Composer, type ComposerHandle } from './Composer';
@@ -267,7 +268,10 @@ function ActiveRoom({ r }: { r: RoomApi }) {
     }
   }, [r, toast]);
 
-  const onWarn = useCallback(() => toast('ห้องจะหมดอายุใน 5 นาที — ดาวน์โหลดไฟล์ที่ต้องการไว้', 'error'), [toast]);
+  const onWarn = useCallback(() => {
+    playNotificationSound('warn');
+    toast('ห้องจะหมดอายุใน 5 นาที — ดาวน์โหลดไฟล์ที่ต้องการไว้', 'error');
+  }, [toast]);
 
   // Avoid flashing "กำลังเชื่อมต่อใหม่…" during the brief initial socket handshake.
   const [showReconnecting, setShowReconnecting] = useState(false);
@@ -334,7 +338,7 @@ function ActiveRoom({ r }: { r: RoomApi }) {
           <button onClick={() => setSheet('members')} className="flex shrink-0 items-center gap-1 rounded-full bg-fill py-1 pl-1 pr-2.5 transition active:scale-95" aria-label={`${r.members.length} อุปกรณ์ในห้อง`}>
             <span className="flex -space-x-2">
               {r.members.slice(0, 3).map((m) => (
-                <Avatar key={m.id} id={m.id} os={m.os} size="sm" ring />
+                <Avatar key={m.id} id={m.id} os={m.os} color={m.color} size="sm" ring />
               ))}
             </span>
             <span className="text-[14px] font-semibold tabular-nums">{r.members.length}</span>
@@ -715,7 +719,7 @@ function MembersSheet({
     <Sheet open={open} onClose={onClose} title={`อุปกรณ์ที่ออนไลน์ (${members.length})`}>
       <Group title="เครื่องนี้">
         <div className="flex items-center gap-3 px-4 py-2.5">
-          <Avatar id={me.id} os={me.os} />
+          <Avatar id={me.id} os={me.os} color={me.color} />
           {editing ? (
             <form
               className="flex flex-1 gap-2"
@@ -747,7 +751,7 @@ function MembersSheet({
         {others.length === 0 && <p className="px-4 py-4 text-center text-[14px] text-muted">ยังไม่มีอุปกรณ์อื่นออนไลน์</p>}
         {others.map((m) => (
           <div key={m.id} className="flex items-center gap-3 px-4 py-2.5">
-            <Avatar id={m.id} os={m.os} />
+            <Avatar id={m.id} os={m.os} color={m.color} />
             <div className="min-w-0 flex-1">
               <p className="truncate text-[15.5px]">{m.name}</p>
               <p className="text-[12.5px] text-muted">
@@ -771,6 +775,7 @@ function SettingsSheet({ open, onClose, r, onLeft }: { open: boolean; onClose: (
   const room = r.room!;
   const me = r.me!;
   const [zipping, setZipping] = useState(false);
+  const [soundOn, setSoundOn] = useState(() => isSoundEnabled());
   const files = r.messages.filter((m) => m.kind === 'file' && m.file?.status === 'ready' && !m.burn);
 
   async function downloadAll() {
@@ -813,6 +818,23 @@ function SettingsSheet({ open, onClose, r, onLeft }: { open: boolean; onClose: (
       </Group>
 
       <Group className="mt-5">
+        <Row
+          icon="bell"
+          iconBg="bg-ios-red"
+          title="เสียงแจ้งเตือน"
+          subtitle="เล่นเสียงเมื่อมีข้อความหรือไฟล์ใหม่ขณะเปิดแท็บไว้"
+          right={
+            <Toggle
+              checked={soundOn}
+              onChange={(v) => {
+                setSoundOn(v);
+                setSoundEnabled(v);
+                if (v) playNotificationSound('message', true);
+              }}
+              label="เสียงแจ้งเตือน"
+            />
+          }
+        />
         <Row
           icon="zip"
           iconBg="bg-ios-indigo"

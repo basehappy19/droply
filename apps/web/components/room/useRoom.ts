@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import { ApiError, errorText, getConfig, joinRoom, pausedRooms, roomCache, serverUrl, tokens } from '@/lib/api';
 import { P2P, type Transfer } from '@/lib/p2p';
+import { playNotificationSound, unlockSound } from '@/lib/sound';
 import { uploadFile, type UploadProgress } from '@/lib/upload';
 import type { Member, Message, RoomInfo, ServerConfig } from '@/lib/types';
 import { parseDevice } from '@/lib/util';
@@ -45,6 +46,13 @@ export function useRoom(code: string) {
   const p2pRef = useRef<P2P | null>(null);
   const startedRef = useRef(false);
   const leavingRef = useRef(false);
+  const meIdRef = useRef<string | null>(cached?.me?.id ?? null);
+  const seenMsgIdsRef = useRef<Set<string>>(new Set(cached?.messages.map((m) => m.id) ?? []));
+  const seenIncomingP2pRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    unlockSound();
+  }, []);
 
   const emit = useCallback(
     (event: string, payload: unknown = {}) =>
@@ -77,6 +85,8 @@ export function useRoom(code: string) {
         }
       });
       s.on('room:state', (st: { room: RoomInfo; me: Member; members: Member[]; messages: Message[] }) => {
+        meIdRef.current = st.me.id;
+        for (const msg of st.messages) seenMsgIdsRef.current.add(msg.id);
         setRoom(st.room);
         setMe(st.me);
         setMembers(st.members);
@@ -84,9 +94,19 @@ export function useRoom(code: string) {
         setPhase({ k: 'ready' });
       });
       s.on('presence', (m: Member[]) => setMembers(m));
-      s.on('me', (m: Member) => setMe(m));
+      s.on('me', (m: Member) => {
+        meIdRef.current = m.id;
+        setMe(m);
+      });
       s.on('room:update', (r: RoomInfo) => setRoom(r));
-      s.on('msg:new', (m: Message) => setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m])));
+      s.on('msg:new', (m: Message) => {
+        const isNew = !seenMsgIdsRef.current.has(m.id);
+        seenMsgIdsRef.current.add(m.id);
+        if (isNew && meIdRef.current && m.from !== meIdRef.current) {
+          playNotificationSound('message');
+        }
+        setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
+      });
       s.on('msg:delete', ({ id }: { id: string }) => setMessages((prev) => prev.filter((m) => m.id !== id)));
       s.on('msg:update', (u: { id: string; burn?: { left: number }; fileStatus?: 'burned' }) =>
         setMessages((prev) =>
@@ -180,7 +200,13 @@ export function useRoom(code: string) {
     p2pRef.current = new P2P(
       (to, data) => emit('p2p:signal', { to, data }),
       config?.iceServers ?? [{ urls: 'stun:stun.l.google.com:19302' }],
-      (t) => setTransfers((prev) => ({ ...prev, [t.xid]: t })),
+      (t) => {
+        if (t.direction === 'in' && t.state === 'waiting' && !seenIncomingP2pRef.current.has(t.xid)) {
+          seenIncomingP2pRef.current.add(t.xid);
+          playNotificationSound('direct');
+        }
+        setTransfers((prev) => ({ ...prev, [t.xid]: t }));
+      },
     );
   }, [config, emit]);
 
